@@ -2,6 +2,8 @@
 //!
 //! 补签卡：补最近 7 天内漏签的任意一天；补完后按签到记录重算连续天数、
 //! 累计天数与升档；卡自发放起 30 天过期；每人同时只能持有一张未使用的卡。
+//! Plus 补签卡：一次补齐最近 7 天内所有漏签日期。
+//! Pro 补签卡：一次补齐最近 30 天内所有漏签日期。
 //! 重置卡：站长生成兑换码，用户凭码领取后使用，清零 5h / 7d / 30d 已用额度
 //! （用量按 usage_logs 滚动窗口统计，重置后只统计重置时间点之后的用量）。
 
@@ -24,6 +26,27 @@ use std::collections::BTreeSet;
 
 /// 可补签的回溯天数（不含今天）。
 pub const MAKEUP_WINDOW_DAYS: i64 = 7;
+
+/// Pro 补签卡可补签的回溯天数（不含今天）：一个月内所有断签。
+pub const PRO_MAKEUP_WINDOW_DAYS: i64 = 30;
+
+/// 补签卡按 kind 的回溯窗口天数：Pro 30 天，Plus 与普通卡 7 天。
+pub fn makeup_window_days(kind: &str) -> i64 {
+    if kind == "pro" {
+        PRO_MAKEUP_WINDOW_DAYS
+    } else {
+        MAKEUP_WINDOW_DAYS
+    }
+}
+
+/// 补签成功消息里的卡种前缀：Pro / Plus，普通卡为空。
+fn makeup_card_label(kind: &str) -> &'static str {
+    match kind {
+        "pro" => "Pro ",
+        "plus" => "Plus ",
+        _ => "",
+    }
+}
 
 /// 签到写库后的统一收尾结果。
 #[derive(Debug)]
@@ -329,15 +352,9 @@ pub(crate) async fn use_makeup_card(
     // 人机验证（2026-11-15 换回 hCaptcha + Turnstile 双通道）：按当前通道校验 token。
     crate::captcha::check_checkin_token(&state, body.captcha_token.as_deref(), None, Some(&remote_ip)).await?;
     let today = state.cfg.today();
-    let earliest = today - chrono::Duration::days(MAKEUP_WINDOW_DAYS);
     let latest = today.pred_opt().unwrap_or(today);
-    if body.date < earliest || body.date > latest {
-        return Err(AppError::bad_request(format!(
-            "只能补 {} 至 {} 之间漏签的日期",
-            earliest.format("%Y-%m-%d"),
-            latest.format("%Y-%m-%d")
-        )));
-    }
+    // 先读卡再校验日期：窗口按卡种定（Pro 30 天，Plus 与普通卡 7 天），
+    // Pro 卡传 30 天前的日期也要能通过校验。
     let mut tx = state.pool.begin().await?;
     let current: User = sqlx::query_as("SELECT * FROM users WHERE id = $1 FOR UPDATE")
         .bind(user.id)
@@ -364,8 +381,17 @@ pub(crate) async fn use_makeup_card(
         tx.commit().await?;
         return Err(AppError::bad_request("这张补签卡已过期"));
     }
-    if kind == "plus" {
-        // Plus 补签卡：一次补齐窗口内所有漏签日期。
+    let window_days = makeup_window_days(&kind);
+    let earliest = today - chrono::Duration::days(window_days);
+    if body.date < earliest || body.date > latest {
+        return Err(AppError::bad_request(format!(
+            "只能补 {} 至 {} 之间漏签的日期",
+            earliest.format("%Y-%m-%d"),
+            latest.format("%Y-%m-%d")
+        )));
+    }
+    if kind == "plus" || kind == "pro" {
+        // Plus / Pro 补签卡：一次补齐窗口内所有漏签日期（Plus 7 天，Pro 30 天）。
         let existing: Vec<NaiveDate> = sqlx::query_scalar(
             "SELECT checkin_on FROM checkins WHERE user_id = $1 AND checkin_on >= $2 AND checkin_on <= $3",
         )
@@ -387,7 +413,10 @@ pub(crate) async fn use_makeup_card(
             }
         }
         if missed.is_empty() {
-            return Err(AppError::bad_request("最近 7 天没有漏签，无需补签"));
+            return Err(AppError::bad_request(format!(
+                "最近 {} 天没有漏签，无需补签",
+                window_days
+            )));
         }
         let mut current = current;
         let mut outcome: Option<CheckinOutcome> = None;
@@ -415,35 +444,39 @@ pub(crate) async fn use_makeup_card(
         )
         .bind(user.id)
         .bind(id.to_string())
-        .bind(json!({ "dates": missed, "streak": outcome.streak, "kind": "plus" }))
+        .bind(json!({ "dates": missed, "streak": outcome.streak, "kind": kind }))
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
 
+        let label = makeup_card_label(&kind);
         let message = if let Some(code) = &outcome.upgraded_to {
             format!(
-                "Plus 补签成功，已补齐 {} 天漏签，已连续签到 {} 天，自动升级到 {} 套餐",
+                "{}补签成功，已补齐 {} 天漏签，已连续签到 {} 天，自动升级到 {} 套餐",
+                label,
                 missed.len(),
                 outcome.streak,
                 plans::plan(code).name
             )
         } else if let Some(code) = &outcome.candidate_created {
             format!(
-                "Plus 补签成功，已补齐 {} 天漏签，已连续签到 {} 天，进入 {} 候补池，等待站长审批",
+                "{}补签成功，已补齐 {} 天漏签，已连续签到 {} 天，进入 {} 候补池，等待站长审批",
+                label,
                 missed.len(),
                 outcome.streak,
                 plans::plan(code).name
             )
         } else {
             format!(
-                "Plus 补签成功，已补齐 {} 天漏签，已连续签到 {} 天",
+                "{}补签成功，已补齐 {} 天漏签，已连续签到 {} 天",
+                label,
                 missed.len(),
                 outcome.streak
             )
         };
         return Ok(Json(json!({
             "ok": true,
-            "kind": "plus",
+            "kind": kind,
             "filled_dates": missed,
             "date": last_date,
             "streak": outcome.streak,
@@ -609,6 +642,7 @@ fn normalize_card_kind(kind: Option<&str>) -> Result<&'static str, AppError> {
     match kind {
         None | Some("normal") => Ok("normal"),
         Some("plus") => Ok("plus"),
+        Some("pro") => Ok("pro"),
         Some(_) => Err(AppError::bad_request("未知的卡片类型")),
     }
 }
@@ -616,6 +650,8 @@ fn normalize_card_kind(kind: Option<&str>) -> Result<&'static str, AppError> {
 fn makeup_issue_note(kind: &str) -> &'static str {
     if kind == "plus" {
         "站长发放·Plus"
+    } else if kind == "pro" {
+        "站长发放·Pro"
     } else {
         "站长发放"
     }
@@ -627,7 +663,7 @@ pub(crate) async fn issue_makeup_all(
     body: Bytes,
 ) -> AppResult<Json<Value>> {
     require_admin(&actor)?;
-    // 兼容旧前端（无 body）和新前端（{"kind": "plus"}）。
+    // 兼容旧前端（无 body）和新前端（{"kind": "plus" / "pro"}）。
     let kind = if body.is_empty() {
         "normal"
     } else {
@@ -702,6 +738,8 @@ pub(crate) async fn issue_makeup_one(
     if exists {
         return Err(AppError::conflict(if kind == "plus" {
             "该用户已持有一张未使用的 Plus 补签卡"
+        } else if kind == "pro" {
+            "该用户已持有一张未使用的 Pro 补签卡"
         } else {
             "该用户已持有一张未使用的补签卡"
         }));
@@ -1145,6 +1183,19 @@ mod tests {
         let latest = today.pred_opt().unwrap();
         assert_eq!(earliest, day("2026-11-03"));
         assert_eq!(latest, day("2026-11-09"));
+    }
+
+    #[test]
+    fn pro_makeup_window_is_last_thirty_days() {
+        // Pro 卡窗口 30 天：Plus 与普通卡仍是 7 天，不受影响。
+        assert_eq!(makeup_window_days("pro"), 30);
+        assert_eq!(makeup_window_days("plus"), 7);
+        assert_eq!(makeup_window_days("normal"), 7);
+        let today = day("2026-12-10");
+        let earliest = today - chrono::Duration::days(makeup_window_days("pro"));
+        let latest = today.pred_opt().unwrap();
+        assert_eq!(earliest, day("2026-11-10"));
+        assert_eq!(latest, day("2026-12-09"));
     }
 
     #[test]

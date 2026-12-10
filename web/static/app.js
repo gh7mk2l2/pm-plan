@@ -721,23 +721,29 @@
       </div>`;
   }
 
-  // 补签卡 / 重置卡: 补签最近 7 天漏签, 重置卡清零 5h/7d/30d 已用额度
+  // 补签卡 / 重置卡: 补签最近 7 天漏签, Pro 卡补 30 天内所有断签, 重置卡清零 5h/7d/30d 已用额度
   function cardsSection(me) {
     const makeup = me.makeup_cards || [];
     const resets = me.reset_cards || [];
     const active = makeup.filter((c) => c.status === "issued" && new Date(c.expires_at) > new Date());
     const normal = active.filter((c) => (c.kind || "normal") === "normal");
     const plus = active.filter((c) => c.kind === "plus");
+    const pro = active.filter((c) => c.kind === "pro");
     const recent = new Set(me.checkin.recent || []);
     const missed = [];
     for (let i = 1; i <= 7; i += 1) {
       const day = addDays(me.checkin.today, -i);
       if (!recent.has(day)) missed.push(day);
     }
+    const missed30 = [];
+    for (let i = 1; i <= 30; i += 1) {
+      const day = addDays(me.checkin.today, -i);
+      if (!recent.has(day)) missed30.push(day);
+    }
     const issued = resets.filter((c) => c.status === "issued");
     return `
       <div class="card">
-        <div class="card-head"><div><div class="card-title">补签卡 / 重置卡</div><div class="card-sub">补签最近 7 天漏签 · 重置卡清零额度</div></div></div>
+        <div class="card-head"><div><div class="card-title">补签卡 / 重置卡</div><div class="card-sub">补签最近 7 天漏签 · Pro 卡补 30 天内所有断签 · 重置卡清零额度</div></div></div>
         ${
           normal.length
             ? `
@@ -760,6 +766,16 @@
             ${icon("calendar", 16)}使用 Plus 补签卡${missed.length ? `（补齐 ${missed.length} 天漏签）` : "（最近 7 天无漏签）"}
           </button>
           <div class="checkin-note">Plus补签卡 ${fmtDate(plus[0].expires_at)} 前有效；一次补齐 7 天内所有漏签，补签后重算连续签到。</div>`
+            : ""
+        }
+        ${
+          pro.length
+            ? `
+          <div class="field"><label>Pro补签卡：补齐30天内所有断签</label></div>
+          <button type="button" class="btn btn-mint btn-block" data-action="use-makeup-pro" data-id="${pro[0].id}" data-missed="${missed30.join(",")}" ${missed30.length ? "" : "disabled"}>
+            ${icon("calendar", 16)}使用 Pro 补签卡${missed30.length ? `（补齐 ${missed30.length} 天漏签）` : "（最近 30 天无漏签）"}
+          </button>
+          <div class="checkin-note">Pro补签卡 ${fmtDate(pro[0].expires_at)} 前有效；一次补齐 30 天内所有断签，补签后重算连续签到。</div>`
             : ""
         }
         ${!active.length ? `<div class="checkin-note">暂无可用补签卡，站长发放后这里会显示。</div>` : ""}
@@ -1564,13 +1580,17 @@
             <div class="mini-row"><span class="muted">总消耗</span><span>$${(Number(stats.cost_total_micro) / 1e6).toFixed(2)}</span></div>
           </div>
           <div class="card">
-            <div class="card-head"><div><div class="card-title">卡片发放</div><div class="card-sub">补签卡 / Plus 卡全员发放 · 重置卡发放与兑换码生成</div></div></div>
+            <div class="card-head"><div><div class="card-title">卡片发放</div><div class="card-sub">补签卡 / Plus 卡 / Pro 卡全员发放 · 重置卡发放与兑换码生成</div></div></div>
             <button type="button" class="btn btn-mint btn-block" data-action="issue-makeup-all">全员发放补签卡</button>
             <div class="checkin-note">每人每种卡仅发一张；已有可用补签卡、封禁用户自动跳过。</div>
             <div class="divider"></div>
             <div class="field"><label>Plus 补签卡：一次补齐 7 天内所有漏签</label></div>
             <button type="button" class="btn btn-mint btn-block" data-action="issue-makeup-plus-all">全员发放 Plus 补签卡</button>
             <div class="checkin-note">每人每种卡仅发一张；已有可用 Plus 卡、封禁用户自动跳过，持有普通卡也能领。</div>
+            <div class="divider"></div>
+            <div class="field"><label>Pro 补签卡：一次补齐 30 天内所有断签</label></div>
+            <button type="button" class="btn btn-mint btn-block" data-action="issue-makeup-pro-all">全员发放 Pro 补签卡</button>
+            <div class="checkin-note">每人每种卡仅发一张；已有可用 Pro 卡、封禁用户自动跳过，持有普通卡/Plus 卡也能领。</div>
             <div class="divider"></div>
             <button type="button" class="btn btn-mint btn-block" data-action="issue-reset-all">全员发放重置卡</button>
             <div class="checkin-note">直接发到每人账户，无需兑换码；长期有效，已有未使用重置卡、封禁用户自动跳过。</div>
@@ -1658,6 +1678,7 @@
     buttons.push(`<button type="button" class="btn btn-soft btn-sm" data-action="send-notice" data-id="${user.id}" data-username="${esc(user.display_name || user.username)}">发通知</button>`);
     buttons.push(`<button type="button" class="btn btn-soft btn-sm" data-action="issue-makeup-one" data-id="${user.id}">发补签卡</button>`);
     buttons.push(`<button type="button" class="btn btn-soft btn-sm" data-action="issue-makeup-one-plus" data-id="${user.id}">发 Plus 卡</button>`);
+    buttons.push(`<button type="button" class="btn btn-soft btn-sm" data-action="issue-makeup-one-pro" data-id="${user.id}">发 Pro 卡</button>`);
     buttons.push(`<button type="button" class="btn btn-soft btn-sm" data-action="issue-reset-one" data-id="${user.id}">发重置卡</button>`);
     // 自定义套餐不在 PLAN_ORDER 里，视为最高档：不显示快捷授予按钮，
     // 改走“授予套餐”弹窗（下拉含全部套餐，后端校验只能授予更高档位）。
@@ -3280,6 +3301,33 @@
           }
           break;
         }
+        case "use-makeup-pro": {
+          const cardId = target.dataset.id;
+          const missed = (target.dataset.missed || "").split(",").filter(Boolean);
+          const date = missed[0] || "";
+          if (!date) {
+            toast("最近 30 天没有漏签", "error");
+            break;
+          }
+          target.disabled = true;
+          try {
+            const cap = await runCheckinCaptcha();
+            if (!cap) {
+              target.disabled = false;
+              break;
+            }
+            const result = await api(`/api/makeup-cards/${cardId}/use`, {
+              method: "POST",
+              body: { date, captcha_token: cap.token, captcha_provider: cap.provider },
+            });
+            toast(result.message, "success", 4500);
+            await render();
+          } catch (error) {
+            target.disabled = false;
+            toast(error.message, "error");
+          }
+          break;
+        }
         case "redeem-reset": {
           const input = document.querySelector("#reset-code-input");
           const code = input ? input.value.trim() : "";
@@ -3350,6 +3398,18 @@
           }
           break;
         }
+        case "issue-makeup-one-pro": {
+          target.disabled = true;
+          try {
+            await api("/api/admin/makeup-cards/issue", { method: "POST", body: { user_id: Number(target.dataset.id), kind: "pro" } });
+            toast("已发放 Pro 补签卡", "success");
+          } catch (error) {
+            toast(error.message, "error");
+          } finally {
+            target.disabled = false;
+          }
+          break;
+        }
         case "issue-reset-one": {
           target.disabled = true;
           try {
@@ -3397,6 +3457,19 @@
             async onConfirm() {
               const result = await api("/api/admin/makeup-cards/issue-all", { method: "POST", body: { kind: "plus" } });
               toast(`已发放 ${result.issued} 张 Plus 补签卡`, "success", 4500);
+              render();
+            },
+          });
+          break;
+        }
+        case "issue-makeup-pro-all": {
+          confirmModal({
+            title: "全员发放 Pro 补签卡",
+            message: "给所有未封禁且当前没有可用 Pro 补签卡的用户各发一张 Pro 卡（30 天有效），一次补齐 30 天内所有断签。确定发放吗？",
+            confirmText: "发放",
+            async onConfirm() {
+              const result = await api("/api/admin/makeup-cards/issue-all", { method: "POST", body: { kind: "pro" } });
+              toast(`已发放 ${result.issued} 张 Pro 补签卡`, "success", 4500);
               render();
             },
           });

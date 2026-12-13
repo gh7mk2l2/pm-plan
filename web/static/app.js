@@ -3,7 +3,7 @@
 (() => {
   "use strict";
 
-  const TIERS = ["lite", "essential", "standard", "pro", "max"];
+  const TIERS = ["go", "lite", "essential", "standard", "plus", "pro", "max", "ultra"];
   const PLAN_ORDER = { go: 0, lite: 1, essential: 2, standard: 3, plus: 4, pro: 5, max: 6, ultra: 7 };
   const app = document.getElementById("app");
   const toastRoot = document.getElementById("toast-root");
@@ -143,7 +143,7 @@
   }
 
   function planLabel(code) {
-    return ({ lite: "Lite", essential: "Essential", standard: "Standard", pro: "Pro", max: "Max" })[code] || code;
+    return ({ go: "Go", lite: "Lite", essential: "Essential", standard: "Standard", plus: "Plus", pro: "Pro", max: "Max", ultra: "Ultra" })[code] || code;
   }
 
   function planBadge(plan, label) {
@@ -410,7 +410,7 @@
       <header class="topbar">
         <div class="shell topbar-inner">
           <a class="brand" href="#/">
-            <img class="brand-logo" src="/static/logo.jpg" alt="PM-Plan">
+            <img class="brand-logo" src="/static/logo.png" alt="PM-Plan">
             <span>
               <span class="brand-name">PM-Plan</span>
               <span class="brand-sub">Token Plan</span>
@@ -425,7 +425,6 @@
           </nav>
           <span class="nav-spacer"></span>
           <div class="nav-actions">
-            <button type="button" class="btn btn-soft btn-sm" id="zcode-contribute-btn" title="贡献一个 ZCode 账号加入算力池，无奖励，纯公益">${icon("heart", 14)}贡献</button>
             <button type="button" class="icon-btn" data-action="toggle-theme" title="切换主题" aria-label="切换主题">${icon(ui.theme === "dark" ? "sun" : "moon", 17)}</button>
             ${adminLink}
             <a class="user-chip" href="#/" title="${esc(me.user.username)}">
@@ -499,7 +498,7 @@
     if (!boot) {
       app.innerHTML = `
         <div class="boot-screen">
-          <img class="boot-logo" src="/static/logo.jpg" alt="PM-Plan">
+          <img class="boot-logo" src="/static/logo.png" alt="PM-Plan">
           <div class="boot-text">${state.bootError ? "服务暂时不可用" : "正在连接 PM-Plan…"}</div>
           ${state.bootError ? `<button class="btn btn-soft" data-action="reload-page">重新加载</button>` : ""}
         </div>`;
@@ -518,7 +517,7 @@
       <header class="topbar">
         <div class="shell topbar-inner">
           <a class="brand" href="#/">
-            <img class="brand-logo" src="/static/logo.jpg" alt="PM-Plan">
+            <img class="brand-logo" src="/static/logo.png" alt="PM-Plan">
             <span><span class="brand-name">PM-Plan</span><span class="brand-sub">Token Plan</span></span>
           </a>
           <span class="nav-spacer"></span>
@@ -537,7 +536,6 @@
             <div class="hero-cta">
               <a class="btn btn-primary btn-lg" href="${loginHref}">${icon("logout", 18)}使用 LINUX DO 登录</a>
               <a class="btn btn-soft btn-lg" href="#/plans">查看套餐 ${icon("arrowRight", 16)}</a>
-              <button type="button" class="btn btn-soft btn-lg" id="zcode-contribute-btn" title="贡献一个 ZCode 账号加入算力池，无奖励，纯公益">${icon("heart", 16)}贡献 ZCode 账号</button>
             </div>
             <div class="hero-meta">
               <span>${icon("shield", 13)}OAuth state + PKCE</span>
@@ -1286,7 +1284,7 @@
     </span>`;
   }
 
-  const TIER_LABELS = { lite: "Lite", essential: "Essential", standard: "Standard", pro: "Pro", max: "Max" };
+  const TIER_LABELS = { go: "Go", lite: "Lite", essential: "Essential", standard: "Standard", plus: "Plus", pro: "Pro", max: "Max", ultra: "Ultra" };
 
   function loadModelSquare() {
     return Promise.all([api("/api/me"), api("/api/model-square")]).then(([me, square]) => ({ me, square }));
@@ -1316,7 +1314,7 @@
         <div class="model-filters" id="model-square-filters">
           <button type="button" class="chip active" data-filter="all">全部 <b>${square.total}</b></button>
           <button type="button" class="chip" data-filter="mine">我可用 <b>${square.available}</b></button>
-          ${["lite", "essential", "standard", "pro", "max"].map((t) => `<button type="button" class="chip" data-filter="${t}">${TIER_LABELS[t]}</button>`).join("")}
+          ${["go", "lite", "essential", "standard", "plus", "pro", "max", "ultra"].map((t) => `<button type="button" class="chip" data-filter="${t}">${TIER_LABELS[t]}</button>`).join("")}
         </div>
       </div>
       <div class="model-grid" id="model-square-grid">

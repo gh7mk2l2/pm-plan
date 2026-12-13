@@ -290,7 +290,7 @@ pub async fn handle_proxy(
                 rec,
                 StatusCode::NOT_FOUND,
                 "model_not_found",
-                "模型不存在或未启用",
+                "模型不存在",
                 started,
                 &request_id,
             )
@@ -816,6 +816,24 @@ fn error_response(
     _key_id: Option<i64>,
     request_id: &str,
 ) -> Response {
+    // model_not_found 特判：message 与 type 都是中文提示（部分客户端只显示 type），code 保留 model_not_found。
+    if code == "model_not_found" {
+        let mut response = (
+            status,
+            axum::Json(json!({
+                "error": {
+                    "message": "模型不存在",
+                    "type": "模型不存在",
+                    "code": "model_not_found",
+                }
+            })),
+        )
+            .into_response();
+        if let Ok(value) = HeaderValue::from_str(request_id) {
+            response.headers_mut().insert("x-request-id", value);
+        }
+        return response;
+    }
     let mut response = AppError::new(status, code, message).into_response();
     if let Ok(value) = HeaderValue::from_str(request_id) {
         response.headers_mut().insert("x-request-id", value);

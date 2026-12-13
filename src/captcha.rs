@@ -454,9 +454,11 @@ pub async fn check_checkin_token(
     let hint_provider = hint.and_then(Provider::parse);
     let mut verify_provider = hint_provider.unwrap_or_else(|| st.effective());
     if !cfg.configured(verify_provider) {
-        let fallback = st.effective();
+        let fallback = verify_provider.other();
         if cfg.configured(fallback) {
             verify_provider = fallback;
+        } else if cfg.configured(st.effective()) {
+            verify_provider = st.effective();
         } else {
             return Err(disabled());
         }

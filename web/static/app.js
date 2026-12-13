@@ -2564,7 +2564,7 @@
           </form>
           <div class="divider"></div>
           <div class="mini-list">
-            <div class="mini-row"><span class="muted">应用主页</span><span class="mono" style="font-size:11px">https://plan.pmcat.top</span></div>
+            <div class="mini-row"><span class="muted">应用主页</span><span class="mono" style="font-size:11px">${esc(settings.homepage || "")}</span></div>
             <div class="mini-row"><span class="muted">回调地址</span><span class="mono" style="font-size:11px">${esc(settings.callback_url)}</span></div>
             <div class="mini-row"><span class="muted">LINUX DO 等级</span><span>Level 0</span></div>
           </div>

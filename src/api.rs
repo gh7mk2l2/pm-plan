@@ -43,7 +43,7 @@ struct AppInfo {
     name: &'static str,
     description: &'static str,
     icon_url: &'static str,
-    homepage: &'static str,
+    homepage: String,
     callback_url: String,
     level: i32,
 }
@@ -71,8 +71,8 @@ async fn bootstrap(State(state): State<AppState>) -> AppResult<Json<BootstrapRes
         app: AppInfo {
             name: "PM-Plan",
             description: "胖猫也开始卖 Token Plan 了吗",
-            icon_url: "/static/logo.jpg",
-            homepage: "https://plan.pmcat.top",
+            icon_url: "/static/logo.png",
+            homepage: state.cfg.base_url.clone(),
             callback_url: state.cfg.redirect_uri(),
             level: 0,
         },

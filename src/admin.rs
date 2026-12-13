@@ -1978,6 +1978,7 @@ async fn get_settings(
         "channel_auto_disable": auto.auto_disable,
         "base_url": state.cfg.base_url,
         "callback_url": state.cfg.redirect_uri(),
+        "homepage": state.cfg.base_url.clone(),
         "plans": plans,
     })))
 }

@@ -447,7 +447,10 @@ pub async fn handle_proxy(
     }
 
     let api_key = match state.crypto.decrypt(&pick.api_key_enc) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
+        Ok(bytes) => {
+            let decrypted = String::from_utf8_lossy(&bytes).to_string();
+            crate::channels::pick_channel_key(&decrypted, pick.channel_id)
+        }
         Err(err) => {
             tracing::error!(error = %err, channel_id = pick.channel_id, "channel key decrypt failed");
             return deny(
@@ -491,6 +494,33 @@ pub async fn handle_proxy(
         // RequestBuilder::headers replaces same-named headers set above.
         request = request.headers(map);
     }
+
+    // 按模型排队限流：acquire 在发上游请求之前；许可持有到上游响应完成（流式到流结束）。
+    let _queue_permit: Option<tokio::sync::OwnedSemaphorePermit> = match state.model_queue.acquire(&model).await {
+        Ok(Some((permit, queued_at, queued))) => {
+            tracing::info!(
+                model = %model,
+                waited_ms = queued_at.elapsed().as_millis() as u64,
+                queued,
+                "model queue acquired"
+            );
+            Some(permit)
+        }
+        Ok(None) => None,
+        Err(wait_limit) => {
+            rec.latency_ms = started.elapsed().as_millis() as i64;
+            return deny(
+                &state,
+                rec,
+                StatusCode::TOO_MANY_REQUESTS,
+                "queue_timeout",
+                &format!("模型繁忙，排队超时，请稍后再试"),
+                started,
+                &request_id,
+            )
+            .await;
+        }
+    };
 
     let upstream = match request.send().await {
         Ok(response) => response,
@@ -547,6 +577,7 @@ pub async fn handle_proxy(
             request_id,
             quota_headers,
             content_type,
+            _queue_permit,
         )
         .await;
     }
@@ -637,6 +668,7 @@ async fn stream_response(
     request_id: String,
     quota_headers: Vec<(&'static str, String)>,
     content_type: Option<HeaderValue>,
+    _queue_permit: Option<tokio::sync::OwnedSemaphorePermit>,
 ) -> Response {
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(32);
     let record_user_id = rec.user_id;
@@ -647,6 +679,8 @@ async fn stream_response(
     let prompt_estimate = estimate_prompt_tokens(&payload);
 
     tokio::spawn(async move {
+        // 排队限流许可：持有到流结束（drop 即释放）。
+        let _queue_permit = _queue_permit;
         let mut stream = upstream.bytes_stream();
         let mut buffer: Vec<u8> = Vec::new();
         let mut usage: Option<(i64, i64)> = None;

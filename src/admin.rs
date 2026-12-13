@@ -1,6 +1,35 @@
 use crate::auth::{require_admin, require_root, AuthUser};
 use crate::channels;
 use crate::crypto::mask_secret;
+
+/// 渠道 API Key 规范化：按行（兼容逗号）拆分、trim、去空后以 \n 连接。
+fn normalize_channel_keys(input: &str) -> String {
+    input
+        .split(|c| c == '\n' || c == ',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// key_hint：单把保持 mask_secret；多把显示 “N把·尾号xxxx”（xxxx 为第一把尾号）。
+fn channel_key_hint(keys: &str) -> String {
+    let list: Vec<&str> = keys.split('\n').filter(|s| !s.is_empty()).collect();
+    if list.len() <= 1 {
+        mask_secret(keys)
+    } else {
+        let first = list[0];
+        let tail: String = {
+            let chars: Vec<char> = first.chars().collect();
+            if chars.len() <= 4 {
+                first.to_string()
+            } else {
+                chars[chars.len() - 4..].iter().collect()
+            }
+        };
+        format!("{}把·尾号{}", list.len(), tail)
+    }
+}
 use crate::error::{AppError, AppJson, AppResult};
 use crate::models::{Channel, ChannelModel, PlanApplication, UsageLog, User};
 use crate::plans;
@@ -42,6 +71,9 @@ pub fn router() -> Router<AppState> {
         .route("/channels/test-all", post(test_all_channels))
         .route("/channels/{id}", patch(update_channel).delete(delete_channel))
         .route("/channels/{id}/test", post(test_channel))
+        .route("/channels/{id}/keys", get(channel_keys))
+        .route("/channels/{id}/test-key", post(test_channel_key))
+        .route("/channels/{id}/keys/remove", post(remove_channel_keys))
         .route("/channels/{id}/sync-models", post(sync_models))
         .route(
             "/channels/{id}/models",
@@ -907,16 +939,17 @@ async fn bootstrap_channel(
     if !ok {
         return Err(AppError::unauthorized("初始化口令无效"));
     }
-    if body.name.trim().is_empty() || body.api_key.trim().is_empty() {
+    let keys = normalize_channel_keys(&body.api_key);
+    if keys.is_empty() {
         return Err(AppError::bad_request("渠道名称与 API Key 不能为空"));
     }
     let base_url = normalize_base_url(&body.base_url)?;
     let tiers = checked_tiers(&state.pool, &body.tiers).await?;
     let enc = state
         .crypto
-        .encrypt(body.api_key.trim().as_bytes())
+        .encrypt(keys.as_bytes())
         .map_err(|e| AppError::internal(format!("密钥加密失败：{e}")))?;
-    let hint = mask_secret(body.api_key.trim());
+    let hint = channel_key_hint(&keys);
 
     let mut tx = state.pool.begin().await?;
     let channel_id: i64 = sqlx::query_scalar(
@@ -1167,7 +1200,8 @@ async fn create_channel(
     }
     let base_url = normalize_base_url(&body.base_url)?;
     let api_key = body.api_key.trim();
-    if api_key.is_empty() {
+    let keys = normalize_channel_keys(api_key);
+    if keys.is_empty() {
         return Err(AppError::bad_request("渠道 API Key 不能为空"));
     }
     let tiers = checked_tiers(&state.pool, &body.tiers).await?;
@@ -1178,9 +1212,9 @@ async fn create_channel(
     let test_endpoint = checked_test_endpoint(body.test_endpoint.as_deref(), "chat")?;
     let enc = state
         .crypto
-        .encrypt(api_key.as_bytes())
+        .encrypt(keys.as_bytes())
         .map_err(|e| AppError::internal(format!("密钥加密失败：{e}")))?;
-    let hint = mask_secret(api_key);
+    let hint = channel_key_hint(&keys);
     let weight = body.weight.unwrap_or(1).clamp(1, 100);
 
     let mut tx = state.pool.begin().await?;
@@ -1269,13 +1303,18 @@ async fn update_channel(
         Some(value) => normalize_base_url(value)?,
         None => channel.base_url.clone(),
     };
-    let (enc, hint) = match body.api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(key) => (
+    let (enc, hint) = match body
+        .api_key
+        .as_deref()
+        .map(normalize_channel_keys)
+        .filter(|s| !s.is_empty())
+    {
+        Some(keys) => (
             state
                 .crypto
-                .encrypt(key.as_bytes())
+                .encrypt(keys.as_bytes())
                 .map_err(|e| AppError::internal(format!("密钥加密失败：{e}")))?,
-            mask_secret(key),
+            channel_key_hint(&keys),
         ),
         None => (channel.api_key_enc.clone(), channel.key_hint.clone()),
     };
@@ -1388,6 +1427,206 @@ struct TestChannelRequest {
 /// POST /admin/channels/{id}/test
 /// - body `{ "model": "gpt-6-astra" }` → 用该模型发最小 chat/completions（New-API 式模型检测）
 /// - body `{}` 或空 → 旧行为：拉取上游 /models 做连通性检查（线上前端「同步」前仍会用）
+/// 拆分解密后的多 Key（与 channels::pick_channel_key 一致：按行/逗号、trim、去空）。
+fn split_channel_keys(decrypted: &str) -> Vec<String> {
+    decrypted
+        .split(|c| c == '\n' || c == ',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+#[derive(serde::Deserialize)]
+struct TestChannelKeyRequest {
+    index: usize,
+}
+
+#[derive(serde::Deserialize)]
+struct RemoveChannelKeysRequest {
+    indexes: Vec<usize>,
+}
+
+/// GET /admin/channels/{id}/keys：Key 总数、每把尾号、测试模型名。
+async fn channel_keys(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    use sqlx::Row;
+    require_admin(&actor)?;
+    let row: Option<(Vec<u8>,)> =
+        sqlx::query_as("SELECT api_key_enc FROM channels WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let Some((enc,)) = row else {
+        return Err(AppError::not_found("渠道不存在"));
+    };
+    let decrypted = state
+        .crypto
+        .decrypt(&enc)
+        .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+        .map_err(|e| AppError::internal(format!("密钥解密失败：{e}")))?;
+    let keys = split_channel_keys(&decrypted);
+    let hints: Vec<String> = keys.iter().map(|k| mask_secret(k)).collect();
+    let model: Option<String> = sqlx::query(
+        "SELECT COALESCE(NULLIF(cm.upstream_model, ''), cm.model) AS model \
+         FROM channel_models cm WHERE cm.channel_id = $1 AND cm.enabled \
+         ORDER BY cm.id ASC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?
+    .and_then(|r| r.try_get::<String, _>("model").ok());
+    Ok(Json(json!({ "count": keys.len(), "hints": hints, "model": model })))
+}
+
+/// POST /admin/channels/{id}/test-key：用第 index 把 Key 发一条最小请求。
+async fn test_channel_key(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    Path(id): Path<i64>,
+    raw: axum::body::Bytes,
+) -> AppResult<Json<Value>> {
+    use sqlx::Row;
+    require_admin(&actor)?;
+    let body: TestChannelKeyRequest = serde_json::from_slice(&raw)
+        .map_err(|e| AppError::bad_request(format!("请求参数错误：{e}")))?;
+    let row: Option<Channel> = sqlx::query_as("SELECT * FROM channels WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some(channel) = row else {
+        return Err(AppError::not_found("渠道不存在"));
+    };
+    let decrypted = state
+        .crypto
+        .decrypt(&channel.api_key_enc)
+        .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+        .map_err(|e| AppError::internal(format!("密钥解密失败：{e}")))?;
+    let keys = split_channel_keys(&decrypted);
+    if body.index >= keys.len() {
+        return Err(AppError::bad_request("Key 下标超出范围"));
+    }
+    let api_key = keys[body.index].clone();
+    let model: Option<String> = sqlx::query(
+        "SELECT COALESCE(NULLIF(cm.upstream_model, ''), cm.model) AS model \
+         FROM channel_models cm WHERE cm.channel_id = $1 AND cm.enabled \
+         ORDER BY cm.id ASC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?
+    .and_then(|r| r.try_get::<String, _>("model").ok());
+    let Some(model) = model else {
+        return Err(AppError::bad_request("该渠道没有可用模型，请先添加模型"));
+    };
+
+    let url = format!("{}/chat/completions", channel.base_url.trim_end_matches('/'));
+    let mut request = state
+        .http
+        .post(&url)
+        .bearer_auth(&api_key)
+        .timeout(std::time::Duration::from_secs(30))
+        .json(&json!({
+            "model": model,
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 16,
+        }));
+    for (name, value) in crate::channel_opts::header_pairs(&channel.extra_headers) {
+        request = request.header(name, value);
+    }
+
+    let started = std::time::Instant::now();
+    let result = request.send().await;
+    let ms = started.elapsed().as_millis() as i64;
+    match result {
+        Ok(response) => {
+            let status = response.status().as_u16();
+            let ok = (200..300).contains(&status);
+            let error = if ok {
+                None
+            } else {
+                Some(crate::util::truncate_chars(
+                    response.text().await.unwrap_or_default().trim(),
+                    200,
+                ))
+            };
+            Ok(Json(json!({ "index": body.index, "ok": ok, "status": status, "ms": ms, "error": error })))
+        }
+        Err(err) => Ok(Json(json!({
+            "index": body.index, "ok": false, "status": 0, "ms": ms,
+            "error": crate::util::truncate_chars(&format!("{err}"), 200),
+        }))),
+    }
+}
+
+/// POST /admin/channels/{id}/keys/remove：删除指定下标的 Key，剩余重新加密存储。
+async fn remove_channel_keys(
+    State(state): State<AppState>,
+    AuthUser(actor): AuthUser,
+    Path(id): Path<i64>,
+    raw: axum::body::Bytes,
+) -> AppResult<Json<Value>> {
+    require_admin(&actor)?;
+    let body: RemoveChannelKeysRequest = serde_json::from_slice(&raw)
+        .map_err(|e| AppError::bad_request(format!("请求参数错误：{e}")))?;
+    let row: Option<Channel> = sqlx::query_as("SELECT * FROM channels WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some(channel) = row else {
+        return Err(AppError::not_found("渠道不存在"));
+    };
+    let decrypted = state
+        .crypto
+        .decrypt(&channel.api_key_enc)
+        .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+        .map_err(|e| AppError::internal(format!("密钥解密失败：{e}")))?;
+    let keys = split_channel_keys(&decrypted);
+    let remaining: Vec<&String> = keys
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !body.indexes.contains(i))
+        .map(|(_, k)| k)
+        .collect();
+    if remaining.is_empty() {
+        return Err(AppError::bad_request("不允许删除全部 Key，至少保留一把"));
+    }
+    let joined = remaining
+        .iter()
+        .map(|s| s.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let enc = state
+        .crypto
+        .encrypt(joined.as_bytes())
+        .map_err(|e| AppError::internal(format!("密钥加密失败：{e}")))?;
+    let hint = channel_key_hint(&joined);
+    sqlx::query("UPDATE channels SET api_key_enc = $2, key_hint = $3, updated_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(&enc)
+        .bind(&hint)
+        .execute(&state.pool)
+        .await?;
+    write_audit(
+        &state.pool,
+        Some(actor.id),
+        "channel.keys.remove",
+        "channel",
+        &id.to_string(),
+        json!({
+            "name": channel.name,
+            "removed": body.indexes,
+            "removed_count": body.indexes.len(),
+            "remaining": remaining.len(),
+        }),
+    )
+    .await;
+    Ok(Json(json!({ "remaining": remaining.len() })))
+}
+
 async fn test_channel(
     State(state): State<AppState>,
     AuthUser(actor): AuthUser,

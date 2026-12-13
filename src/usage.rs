@@ -162,8 +162,8 @@ pub async fn pick_channel(
         "SELECT c.id AS channel_id, c.base_url, c.api_key_enc, \
                 c.priority, c.weight, c.health, cm.upstream_model, \
                 c.extra_headers, c.strip_reasoning_with_tools, c.param_override, \
-                COALESCE(cm.input_micro, mp.input_micro, 1000000)::bigint AS input_micro, \
-                COALESCE(cm.output_micro, mp.output_micro, 3000000)::bigint AS output_micro \
+                COALESCE(cm.input_micro, mp.input_micro, 0)::bigint AS input_micro, \
+                COALESCE(cm.output_micro, mp.output_micro, 0)::bigint AS output_micro \
          FROM channel_models cm \
          JOIN channels c ON c.id = cm.channel_id \
          LEFT JOIN model_prices mp ON mp.model = cm.model \

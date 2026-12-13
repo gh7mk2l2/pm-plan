@@ -24,6 +24,8 @@ pub struct AppState {
     /// selfcheck 模块保留编译（旧测试作回归对照），但路由已摘掉，不再被调用。
     pub slider: Arc<crate::slider::Slider>,
     pub zcode_magpie_key: Option<String>,
+    /// 按模型排队限流：MODEL_QUEUE_LIMITS（model=并发:等待秒），未配置的模型不限流。
+    pub model_queue: Arc<crate::model_queue::ModelQueue>,
 }
 
 impl AppState {
@@ -50,6 +52,9 @@ impl AppState {
             zcode_magpie_key: std::env::var("ZCODE_MAGPIE_KEY")
                 .ok()
                 .filter(|v| !v.trim().is_empty()),
+            model_queue: Arc::new(crate::model_queue::ModelQueue::parse(
+                std::env::var("MODEL_QUEUE_LIMITS").ok().as_deref(),
+            )),
         })
     }
 }

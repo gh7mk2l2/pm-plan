@@ -11,6 +11,7 @@ mod distguard;
 mod error;
 mod ipban;
 mod models;
+mod model_queue;
 mod notices;
 mod plans;
 mod proxy;
@@ -176,8 +177,8 @@ async fn security_headers(req: Request, next: Next) -> Response {
             // 放行两家验证的脚本、iframe 与连接。
             "default-src 'self'; img-src 'self' https: data:; \
              style-src 'self' 'unsafe-inline' https://hcaptcha.com https://*.hcaptcha.com; \
-             script-src 'self' https://hcaptcha.com https://*.hcaptcha.com https://challenges.cloudflare.com; \
-             connect-src 'self' https://hcaptcha.com https://*.hcaptcha.com https://challenges.cloudflare.com; \
+             script-src 'self' https://hcaptcha.com https://*.hcaptcha.com https://challenges.cloudflare.com https://static.cloudflareinsights.com; \
+             connect-src 'self' https://hcaptcha.com https://*.hcaptcha.com https://challenges.cloudflare.com https://cloudflareinsights.com; \
              frame-src https://hcaptcha.com https://*.hcaptcha.com https://challenges.cloudflare.com; \
              font-src 'self'; base-uri 'self'; \
              form-action 'self'; frame-ancestors 'none'",

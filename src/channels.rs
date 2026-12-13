@@ -2,7 +2,29 @@ use crate::models::Channel;
 use crate::state::AppState;
 use futures_util::stream::{self, StreamExt};
 use serde_json::Value;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
+
+static KEY_ROUND_ROBIN: AtomicU64 = AtomicU64::new(0);
+
+/// 单渠道多 Key 轮询：按行（兼容逗号）拆分、trim、去空。
+/// 单把直接返回；多把用全局计数器 + channel_id 偏移轮询，避免所有渠道同序。
+pub fn pick_channel_key(decrypted: &str, channel_id: i64) -> String {
+    let keys: Vec<&str> = decrypted
+        .split(|c| c == '\n' || c == ',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    match keys.len() {
+        0 => String::new(),
+        1 => keys[0].to_string(),
+        n => {
+            let offset = channel_id.unsigned_abs() as u64;
+            let counter = KEY_ROUND_ROBIN.fetch_add(1, Ordering::Relaxed);
+            keys[((counter + offset) % n as u64) as usize].to_string()
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ChannelCheck {
@@ -83,6 +105,7 @@ pub async fn check_channel(state: &AppState, channel_id: i64) -> Result<ChannelC
         .crypto
         .decrypt(&channel.api_key_enc)
         .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+        .map(|s| pick_channel_key(&s, channel.id))
         .map_err(|err| format!("渠道密钥解密失败：{err}"))?;
 
     let started = Instant::now();
@@ -306,6 +329,7 @@ pub async fn test_channel_model(
         .crypto
         .decrypt(&channel.api_key_enc)
         .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+        .map(|s| pick_channel_key(&s, channel.id))
         .map_err(|err| format!("渠道密钥解密失败：{err}"))?;
 
     let (path, mut body) = test_request(&channel.test_endpoint, &upstream_model);
@@ -566,6 +590,48 @@ pub async fn auto_test_loop(state: AppState) {
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    }
+}
+
+#[cfg(test)]
+mod key_round_robin_tests {
+    use super::*;
+
+    #[test]
+    fn single_key_returned_directly() {
+        assert_eq!(pick_channel_key("sk-abc", 1), "sk-abc");
+        assert_eq!(pick_channel_key(" sk-abc ", 1), "sk-abc");
+        // 逗号兼容拆分后 trim 生效
+        let picked = pick_channel_key(" sk-x , sk-y ", 3);
+        assert!(picked == "sk-x" || picked == "sk-y");
+    }
+
+    #[test]
+    fn multi_key_round_robin_covers_all() {
+        let decrypted = "sk-1\nsk-2\nsk-3";
+        let mut seen = Vec::new();
+        for _ in 0..9 {
+            seen.push(pick_channel_key(decrypted, 7));
+        }
+        // 连续调用应覆盖全部 key 且循环
+        for i in 0..3 {
+            assert_eq!(seen[i], seen[i + 3]);
+            assert_eq!(seen[i], seen[i + 6]);
+        }
+        let set: std::collections::HashSet<_> = seen.iter().collect();
+        assert_eq!(set.len(), 3);
+    }
+
+    #[test]
+    fn blank_lines_and_commas_filtered() {
+        let decrypted = "\n  sk-a  \n\nsk-b, ,sk-c\n";
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            seen.push(pick_channel_key(decrypted, 1));
+        }
+        let set: std::collections::HashSet<_> = seen.iter().collect();
+        assert_eq!(set.len(), 3);
+        assert!(seen.iter().all(|k| ["sk-a", "sk-b", "sk-c"].contains(&k.as_str())));
     }
 }
 

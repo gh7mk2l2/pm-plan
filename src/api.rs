@@ -657,8 +657,8 @@ async fn models_handler(
 ) -> AppResult<Json<Value>> {
     let models: Vec<AvailableModel> = sqlx::query_as(
         "SELECT cm.model AS name, COUNT(DISTINCT c.id)::bigint AS channel_count, \
-                MIN(COALESCE(cm.input_micro, mp.input_micro, 1000000))::bigint AS input_micro, \
-                MIN(COALESCE(cm.output_micro, mp.output_micro, 3000000))::bigint AS output_micro \
+                MIN(COALESCE(cm.input_micro, mp.input_micro, 0))::bigint AS input_micro, \
+                MIN(COALESCE(cm.output_micro, mp.output_micro, 0))::bigint AS output_micro \
          FROM channel_models cm \
          JOIN channels c ON c.id = cm.channel_id \
          LEFT JOIN model_prices mp ON mp.model = cm.model \
@@ -775,8 +775,8 @@ async fn model_square(
     let rows: Vec<SquareRow> = sqlx::query_as(
         "SELECT cm.model, \
                 COUNT(DISTINCT c.id)::bigint AS channel_count, \
-                MIN(COALESCE(cm.input_micro, mp.input_micro, 1000000))::bigint AS input_micro, \
-                MIN(COALESCE(cm.output_micro, mp.output_micro, 3000000))::bigint AS output_micro \
+                MIN(COALESCE(cm.input_micro, mp.input_micro, 0))::bigint AS input_micro, \
+                MIN(COALESCE(cm.output_micro, mp.output_micro, 0))::bigint AS output_micro \
          FROM channel_models cm \
          JOIN channels c ON c.id = cm.channel_id \
          LEFT JOIN model_prices mp ON mp.model = cm.model \
